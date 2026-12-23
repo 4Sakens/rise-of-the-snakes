@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>LEGO Ninjago: Rise of the Snakes</title>
+<style>
+html, body { margin: 0; height: 100%; background: #000; color: #eee; font: 16px/1.5 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+canvas { position: fixed; inset: 0; margin: auto; width: min(100vw, 133.334vh); height: min(100vh, 75vw); touch-action: none; user-select: none; -webkit-user-select: none; }
+.cover { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: #06120a; text-align: center; padding: 20px; box-sizing: border-box; }
+.cover h1 { font-size: clamp(22px, 4vw, 36px); margin: 0; color: #d6f04a; font-weight: 700; }
+.cover p { margin: 0; max-width: 46em; white-space: pre-line; }
+progress { width: min(420px, 80vw); height: 10px; accent-color: #d6f04a; }
+button { font: inherit; font-weight: 600; padding: 10px 26px; border: 0; border-radius: 6px; background: #d6f04a; color: #10210c; cursor: pointer; }
+button.quiet { background: #3a4a3e; color: #eee; }
+button:focus-visible, input:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+[hidden] { display: none !important; }
+#keys { font-size: 14px; color: #b7c7ba; }
+dialog { border: 1px solid #4d6b3d; border-radius: 10px; background: #10210c; color: #eee; padding: 22px; min-width: min(420px, 80vw); }
+dialog::backdrop { background: #000a; }
+dialog h2 { margin: 0 0 10px; font-size: 20px; color: #d6f04a; }
+dialog p { margin: 0 0 14px; white-space: pre-line; }
+dialog input { width: 100%; box-sizing: border-box; font: inherit; padding: 9px; margin-bottom: 16px; text-transform: uppercase; background: #fff; color: #000; border: 0; border-radius: 5px; }
+dialog div { display: flex; gap: 10px; justify-content: flex-end; }
+</style>
+</head>
+<body>
+<canvas id="screen" width="1024" height="768" tabindex="0" aria-label="Game"></canvas>
+<div class="cover" id="cover">
+  <h1>LEGO Ninjago: Rise of the Snakes</h1>
+  <p id="status" role="status">Unpacking…</p>
+  <progress id="bar" max="1" value="0"></progress>
+  <button id="play" hidden>Play</button>
+  <p id="keys">Mouse: tap and swipe. Arrow keys, WASD or right mouse button: steer your spinner. F: full screen.
+Progress is saved in this browser.</p>
+</div>
+<dialog id="ask">
+  <form method="dialog">
+    <h2 id="askTitle"></h2>
+    <p id="askText"></p>
+    <input id="askInput" autocomplete="off" spellcheck="false" aria-labelledby="askTitle">
+    <div><button type="button" class="quiet" id="askCancel"></button><button id="askAccept"></button></div>
+  </form>
+</dialog>
+<script>var packed = [], packCount = 21;</script>
+<script src="ninjago/00.js"></script>
+<script src="ninjago/01.js"></script>
+<script src="ninjago/02.js"></script>
+<script src="ninjago/03.js"></script>
+<script src="ninjago/04.js"></script>
+<script src="ninjago/05.js"></script>
+<script src="ninjago/06.js"></script>
+<script src="ninjago/07.js"></script>
+<script src="ninjago/08.js"></script>
+<script src="ninjago/09.js"></script>
+<script src="ninjago/10.js"></script>
+<script src="ninjago/11.js"></script>
+<script src="ninjago/12.js"></script>
+<script src="ninjago/13.js"></script>
+<script src="ninjago/14.js"></script>
+<script src="ninjago/15.js"></script>
+<script src="ninjago/16.js"></script>
+<script src="ninjago/17.js"></script>
+<script src="ninjago/18.js"></script>
+<script src="ninjago/19.js"></script>
+<script src="ninjago/20.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const options = new URLSearchParams(location.hash.slice(1)).get("run")?.split(" ").filter(Boolean) ?? [];
+const testing = options.includes("--fast");
+const SAVE = "ninjago:";
+
+function fail(e) {
+  console.error(e);
+  stopped = true;
+  $("cover").hidden = false;
+  $("bar").hidden = $("play").hidden = true;
+  $("status").textContent = "The game stopped because of an error.\n" + (lastError || e);
+}
+let stopped = false, lastError = "";
+
+// ---- files: the packed game, and saves kept by the browser ----
+
+const files = new Map();
+const key = p => p.toLowerCase().replaceAll("\\", "/");
+const nextTask = () => new Promise(r => setTimeout(r));
+function decode64(s) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(s);
+  const b = atob(s), a = new Uint8Array(b.length);
+  for (let i = 0; i < a.length; i++) a[i] = b.charCodeAt(i);
+  return a;
+}
+function encode64(a) {
+  let s = "";
+  for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+const unzip = a => new Response(new Blob([a]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+
+/** Each pack is gzip: header length, JSON [[path, size]...], then the files' bytes. */
+async function unpack() {
+  // In the page itself, or in files next to it that each add one.
+  const inside = [...document.querySelectorAll("script[type='text/pack']")];
+  const packs = inside.length ? inside.map(p => () => { const s = p.textContent; p.remove(); return s; })
+    : window.packed.map((s, i, all) => () => { all[i] = null; return s; });
+  if (packs.length !== (window.packCount ?? packs.length)) throw new Error("Some files of the game are missing. Keep the ninjago folder next to this page.");
+  let done = 0;
+  for (const p of packs) {
+    const data = await unzip(decode64(p()));
+    const n = new DataView(data).getUint32(0, true);
+    let at = 4 + n;
+    for (const [path, size] of JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, n)))) {
+      files.set(key(path), new Uint8Array(data, at, size));
+      at += size;
+    }
+    $("bar").value = ++done / packs.length * 0.9;
+    await nextTask();
+  }
+}
+let storage = null;
+try { storage = testing ? null : localStorage; } catch {}
+function loadSaves() {
+  for (let i = 0; storage && i < storage.length; i++) {
+    const k = storage.key(i);
+    if (k.startsWith(SAVE)) files.set(k.slice(SAVE.length), decode64(storage.getItem(k)));
+  }
+}
+
+// ---- WebAssembly memory ----
+
+let wasm, memory;
+let u8 = new Uint8Array(0), f32, dv;
+function views() {
+  if (u8.buffer !== memory.buffer) {
+    u8 = new Uint8Array(memory.buffer);
+    f32 = new Float32Array(memory.buffer);
+    dv = new DataView(memory.buffer);
+  }
+  return u8;
+}
+const bytes = (p, n) => views().subarray(p >>> 0, (p >>> 0) + n);
+const text = (p, n) => new TextDecoder().decode(bytes(p, n));
+
+class Landing { constructor(pc) { this.pc = pc; } }
+const LEAVE = Symbol("leave");
+
+const system = {
+  guest_try(body, c, block, lr) {
+    const sp = wasm.__stack_pointer.value;
+    try {
+      wasm.__indirect_function_table.get(body)(c, block, lr);
+      return 0;
+    } catch (e) {
+      if (!(e instanceof Landing)) throw e;
+      wasm.__stack_pointer.value = sp;
+      return e.pc;
+    }
+  },
+  guest_land(pc) { throw new Landing(pc); },
+  leave() { throw LEAVE; },
+  log(p, n, error) {
+    const s = text(p, n);
+    if (error) { lastError = s; console.error(s); } else console.log(s);
+  },
+  time: () => performance.timeOrigin + performance.now(),
+  arguments_text(to) {
+    const b = new TextEncoder().encode(options.join("\n"));
+    if (to) bytes(to, b.length).set(b);
+    return b.length;
+  },
+  file_size: (p, n) => files.get(key(text(p, n)))?.length ?? -1,
+  file_read(p, n, to) { const f = files.get(key(text(p, n))); bytes(to, f.length).set(f); },
+  file_write(p, n, from, size) {
+    const k = key(text(p, n));
+    if (!k.startsWith("home/")) return 0;
+    const data = bytes(from, size).slice();
+    files.set(k, data);
+    try { storage?.setItem(SAVE + k, encode64(data)); } catch (e) { console.error("could not save", k, e); }
+    return 1;
+  },
+  ask(p, n, hasAccept, hasText) {
+    const [title, message, cancel, accept, value] = text(p, n).split("\0");
+    asking = true;
+    $("askTitle").textContent = title || message.trim();
+    $("askText").textContent = title ? message.trim() : "";
+    $("askText").hidden = !$("askText").textContent;
+    $("askCancel").textContent = cancel;
+    $("askAccept").textContent = accept;
+    $("askAccept").hidden = !hasAccept;
+    $("askInput").hidden = !hasText;
+    $("askInput").value = value;
+    held.clear();
+    steer();
+    $("ask").showModal();
+    if (hasText) $("askInput").focus();
+  },
+};
+
+// ---- questions ----
+
+let asking = false;
+function answer(accepted) {
+  if (!asking) return;
+  asking = false;
+  if ($("ask").open) $("ask").close();
+  const b = new TextEncoder().encode($("askInput").value);
+  bytes(wasm.web_buffer(b.length), b.length).set(b);
+  guarded(() => wasm.web_answer(accepted));
+  $("screen").focus();
+}
+$("ask").querySelector("form").addEventListener("submit", e => { e.preventDefault(); answer($("askAccept").hidden ? 0 : 1); });
+$("askCancel").addEventListener("click", () => answer(0));
+$("ask").addEventListener("cancel", e => { e.preventDefault(); answer(0); });
+
+// ---- WebGL ----
+
+const canvas = $("screen");
+const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: testing });
+const objects = [[null], [null], [null]];
+const programs = [];
+let streams, quad, copy;
+const calls = { draws: 0, frames: 0 };
+
+function compile(v, f) {
+  const p = gl.createProgram();
+  for (const [kind, source] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
+    const s = gl.createShader(kind);
+    gl.shaderSource(s, source);
+    gl.compileShader(s);
+    gl.attachShader(p, s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) + "\n" + source);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  gl.useProgram(p);
+  for (let i = 0; i < 4; i++) {
+    const at = gl.getUniformLocation(p, "S" + i);
+    if (at) gl.uniform1i(at, i);
+  }
+  return p;
+}
+function setupGraphics() {
+  if (!gl) throw new Error("This browser has no WebGL 2.");
+  streams = [gl.createBuffer(), gl.createBuffer()];
+  quad = compile(`#version 300 es
+    out vec2 st; void main(){ vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1); gl_Position = vec4(p * 2.0 - 1.0, 0, 1); st = vec2(p.y, 1.0 - p.x); }`,
+    `#version 300 es
+    precision mediump float; uniform sampler2D S0; in vec2 st; out vec4 c; void main(){ c = vec4(texture(S0, st).rgb, 1); }`);
+}
+const channels = { 0x1906: 1, 0x1907: 3, 0x1908: 4, 0x1909: 1, 0x190a: 2 };
+let program = 0;
+const graphics = {
+  gl_enable: (cap, on) => on ? gl.enable(cap) : gl.disable(cap),
+  gl_blend: (a, b) => gl.blendFunc(a, b),
+  gl_clear: bits => gl.clear(bits),
+  gl_clear_color: (r, g, b, a) => gl.clearColor(r, g, b, a),
+  gl_cull: f => gl.cullFace(f),
+  gl_depth_func: f => gl.depthFunc(f),
+  gl_depth_mask: on => gl.depthMask(!!on),
+  gl_depth_range: (a, b) => gl.depthRange(a, b),
+  gl_front_face: f => gl.frontFace(f),
+  gl_scissor: (x, y, w, h) => gl.scissor(x, y, w, h),
+  gl_viewport: (x, y, w, h) => gl.viewport(x, y, w, h),
+  gl_get(what) { const v = gl.getParameter(what); return typeof v === "number" || typeof v === "boolean" ? Number(v) : 0; },
+  gl_gen(kind) {
+    objects[kind].push([gl.createTexture, gl.createFramebuffer, gl.createRenderbuffer][kind].call(gl));
+    return objects[kind].length - 1;
+  },
+  gl_delete(kind, id) {
+    if (!objects[kind][id]) return;
+    [gl.deleteTexture, gl.deleteFramebuffer, gl.deleteRenderbuffer][kind].call(gl, objects[kind][id]);
+    objects[kind][id] = null;
+  },
+  gl_bind(kind, unit, id) {
+    const o = objects[kind][id] ?? null;
+    if (kind === 0) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, o); }
+    else if (kind === 1) gl.bindFramebuffer(gl.FRAMEBUFFER, o);
+    else gl.bindRenderbuffer(gl.RENDERBUFFER, o);
+  },
+  gl_renderbuffer: (format, w, h) => gl.renderbufferStorage(gl.RENDERBUFFER, format, w, h),
+  gl_attach(point, kind, id, level) {
+    const o = objects[kind][id] ?? null;
+    if (kind === 2) gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, o);
+    else gl.framebufferTexture2D(gl.FRAMEBUFFER, point, gl.TEXTURE_2D, o, level);
+  },
+  gl_check: () => gl.checkFramebufferStatus(gl.FRAMEBUFFER),
+  gl_tex_parameter: (name, v) => gl.texParameteri(gl.TEXTURE_2D, name, v),
+  gl_tex_image(level, format, w, h, kind, px) {
+    let data = null;
+    if (px) {
+      const packed = kind !== gl.UNSIGNED_BYTE, size = packed ? 2 : channels[format];
+      const row = (w * size + 3) & ~3, n = h ? row * (h - 1) + w * size : 0;
+      data = bytes(px, n);
+      if (packed) data = new Uint16Array(data.slice().buffer);
+    }
+    gl.texImage2D(gl.TEXTURE_2D, level, format, w, h, 0, format, kind, data);
+  },
+  gl_mipmaps: () => gl.generateMipmap(gl.TEXTURE_2D),
+  gl_program(v, vn, f, fn) {
+    const p = compile(text(v, vn), text(f, fn));
+    programs.push([p, gl.getUniformLocation(p, "U")]);
+    program = programs.length;
+    return program;
+  },
+  gl_prepare(id, uniforms, count, vertices, vn, indices, n) {
+    const [p, at] = programs[id - 1];
+    if (program !== id) { gl.useProgram(p); program = id; }
+    views();
+    gl.uniform4fv(at, f32, uniforms >>> 2, count * 4);
+    gl.bindBuffer(gl.ARRAY_BUFFER, streams[0]);
+    gl.bufferData(gl.ARRAY_BUFFER, u8, gl.STREAM_DRAW, vertices >>> 0, vn);
+    if (n) {
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, streams[1]);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, u8, gl.STREAM_DRAW, indices >>> 0, n);
+    }
+  },
+  gl_attribute(slot, size, kind, normalize, stride, offset) {
+    if (!size) return gl.disableVertexAttribArray(slot);
+    gl.enableVertexAttribArray(slot);
+    gl.vertexAttribPointer(slot, size, kind, !!normalize, stride, offset);
+  },
+  gl_draw(mode, first, count, kind) {
+    calls.draws++;
+    if (kind) gl.drawElements(mode, count, kind, 0); else gl.drawArrays(mode, first, count);
+  },
+  gl_present(w, h) {
+    calls.frames++;
+    gl.activeTexture(gl.TEXTURE0);
+    if (!copy) {
+      copy = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, copy);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
+        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, copy);
+    gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    for (const c of [gl.BLEND, gl.CULL_FACE, gl.DEPTH_TEST, gl.SCISSOR_TEST]) gl.disable(c);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    for (let i = 0; i < 6; i++) gl.disableVertexAttribArray(i);
+    gl.useProgram(quad);
+    program = 0;
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  },
+};
+
+// ---- sound ----
+
+let out, master, meter;
+const buffers = new Map(), voices = new Map(), decoded = new Map();
+function setupSound() {
+  out = new AudioContext({ latencyHint: "interactive" });
+  master = out.createGain();
+  meter = out.createAnalyser();
+  const limit = out.createDynamicsCompressor();
+  limit.threshold.value = -2; limit.knee.value = 0; limit.ratio.value = 20; limit.attack.value = 0.001; limit.release.value = 0.05;
+  master.connect(limit).connect(meter).connect(out.destination);
+}
+function voice(id) {
+  let v = voices.get(id);
+  if (!v) {
+    v = { buffer: null, gain: out.createGain(), pitch: 1, loop: false, playing: false, started: false, node: null, at: 0, since: 0 };
+    v.gain.connect(master);
+    voices.set(id, v);
+  }
+  return v;
+}
+/** Seconds into the sound. */
+function position(v) {
+  if (!v.node) return v.at;
+  const t = v.at + (out.currentTime - v.since) * v.pitch;
+  return v.loop && v.buffer ? t % v.buffer.duration : t;
+}
+function halt(v) {
+  if (!v.node) return;
+  v.at = position(v);
+  v.node.onended = null;
+  v.node.stop();
+  v.node.disconnect();
+  v.node = null;
+}
+function sound(v) {
+  if (!v.playing || v.node || !v.buffer) return;
+  if (v.at >= v.buffer.duration) v.at = 0;
+  const n = v.node = out.createBufferSource();
+  n.buffer = v.buffer;
+  n.loop = v.loop;
+  n.playbackRate.value = v.pitch;
+  n.connect(v.gain);
+  n.onended = () => { v.node = null; v.playing = false; v.at = 0; };
+  v.since = out.currentTime;
+  n.start(0, v.at);
+}
+const audio = {
+  sound_buffer(id, frames, n, rate) {
+    views();
+    const b = out.createBuffer(2, Math.max(n, 1), Math.min(Math.max(rate, 3000), 384000));
+    const at = frames >>> 2;
+    for (let k = 0; k < 2; k++) {
+      const d = b.getChannelData(k);
+      for (let i = 0; i < n; i++) d[i] = f32[at + i * 2 + k];
+    }
+    buffers.set(id, b);
+  },
+  sound_forget_buffer: id => void buffers.delete(id),
+  sound_music(id, p, n) {
+    const v = voice(id), k = key(text(p, n));
+    if (!decoded.has(k)) decoded.set(k, out.decodeAudioData(files.get(k).slice().buffer));
+    decoded.get(k).then(b => { v.buffer = b; sound(v); }, e => console.error("music", k, e));
+  },
+  sound_attach(id, buffer) { const v = voice(id); halt(v); v.playing = false; v.at = 0; v.buffer = buffers.get(buffer) ?? null; },
+  sound_play(id, restart) {
+    const v = voice(id);
+    if (restart) { halt(v); v.at = 0; }
+    v.playing = v.started = true;
+    if (!v.buffer && restart) v.playing = false;
+    sound(v);
+  },
+  sound_pause(id) { const v = voice(id); halt(v); v.playing = false; },
+  sound_gain: (id, g) => void (voice(id).gain.gain.value = g),
+  sound_pitch(id, p) {
+    const v = voice(id);
+    if (v.node) { v.at = position(v); v.since = out.currentTime; v.node.playbackRate.value = p; }
+    v.pitch = p;
+  },
+  sound_loop(id, on) { const v = voice(id); v.at = position(v); v.since = out.currentTime; v.loop = !!on; if (v.node) v.node.loop = v.loop; },
+  sound_state(id) { const v = voice(id); return v.playing | v.started << 1 | v.loop << 2; },
+  sound_forget(id) { const v = voices.get(id); if (v) { halt(v); v.gain.disconnect(); voices.delete(id); } },
+  sound_mute: () => void (master.gain.value = 0),
+};
+
+// ---- input ----
+
+let finger = null, aim = null;
+const held = new Set();
+function point(e) {
+  const r = canvas.getBoundingClientRect();
+  const x = (e.clientX - r.left) * 1024 / r.width, y = (e.clientY - r.top) * 768 / r.height;
+  return [Math.min(Math.max(x, 0), 1023), Math.min(Math.max(y, 0), 767)];
+}
+function steer() {
+  const on = (...k) => k.some(x => held.has(x)) ? 1 : 0;
+  let x = on("ArrowRight", "KeyD") - on("ArrowLeft", "KeyA"), y = on("ArrowUp", "KeyW") - on("ArrowDown", "KeyS");
+  if (aim) [x, y] = [(aim[0] - 512) / 256, (384 - aim[1]) / 256];
+  const long = Math.max(Math.hypot(x, y), 1);
+  if (started) wasm.web_steer(x / long, y / long);
+}
+canvas.addEventListener("pointerdown", e => {
+  if (!started) return;
+  canvas.focus();
+  if (e.button === 2) { aim = point(e); steer(); }
+  else if (e.button === 0 && finger === null) { finger = e.pointerId; wasm.web_touch(0, ...point(e)); }
+  else return;
+  try { canvas.setPointerCapture(e.pointerId); } catch {}
+  e.preventDefault();
+});
+canvas.addEventListener("pointermove", e => {
+  if (!started) return;
+  // Pressing a second mouse button arrives as a move.
+  if (e.pointerType === "mouse") {
+    if (e.buttons & 2) { aim = point(e); steer(); } else if (aim) { aim = null; steer(); }
+    if (e.buttons & 1 && finger === null) { finger = e.pointerId; return wasm.web_touch(0, ...point(e)); }
+    if (!(e.buttons & 1) && finger === e.pointerId) return lift(e);
+  }
+  if (finger === e.pointerId) wasm.web_touch(1, ...point(e));
+});
+function lift(e) {
+  if (finger === e.pointerId) { finger = null; wasm.web_touch(3, ...point(e)); }
+}
+for (const name of ["pointerup", "pointercancel"]) canvas.addEventListener(name, e => {
+  if (!started) return;
+  lift(e);
+  if (aim) { aim = null; steer(); }
+});
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+function fullScreen() {
+  if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+addEventListener("keydown", e => {
+  if (!started || asking || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.code === "KeyF" && !e.repeat) return fullScreen();
+  if (/^(Arrow(Up|Down|Left|Right)|Key[WASD])$/.test(e.code)) { held.add(e.code); steer(); e.preventDefault(); }
+});
+addEventListener("keyup", e => { held.delete(e.code); steer(); });
+addEventListener("blur", () => { held.clear(); aim = null; steer(); });
+
+// ---- life cycle ----
+
+let started = false, next = 0;
+const TICK = 1000 / 60;
+function guarded(f) {
+  if (stopped) return;
+  try { return f(); } catch (e) { fail(e); }
+}
+function loop(now) {
+  if (stopped) return;
+  requestAnimationFrame(loop);
+  if (asking) { next = now; return; }
+  // A little early is fine: screens rarely run at exactly 60 Hz.
+  if (now < next - 3) return;
+  next = now - next > 100 ? now + TICK : next + TICK;
+  guarded(() => wasm.web_frame());
+}
+function hide(closing) {
+  if (started && !testing) guarded(() => wasm.web_leave(closing));
+}
+document.addEventListener("visibilitychange", () => {
+  if (!started || testing) return;
+  if (document.hidden) { hide(0); out.suspend(); } else { out.resume(); guarded(() => wasm.web_return()); }
+});
+addEventListener("pagehide", () => hide(1));
+
+function begin() {
+  setupSound();
+  try { wasm.main(0, 0); } catch (e) { if (e !== LEAVE) return fail(e); }
+  started = true;
+  $("cover").hidden = true;
+  canvas.focus();
+  if (!testing) requestAnimationFrame(t => { next = t; loop(t); });
+}
+
+(async () => {
+  setupGraphics();
+  await unpack();
+  loadSaves();
+  $("status").textContent = "Starting…";
+  const env = { ...system, ...graphics, ...audio };
+  // SQLite's port asks for a clock and random numbers under generated names.
+  const other = name => name.includes("random") ? Math.random : name.includes("now") ? Date.now : () => { throw new Error("unexpected call of " + name); };
+  const module = await WebAssembly.compile(files.get("game.wasm"));
+  files.delete("game.wasm");
+  const imports = { env };
+  for (const i of WebAssembly.Module.imports(module)) {
+    if (i.module !== "env") (imports[i.module] ??= {})[i.name] = other(i.name);
+    else if (!env[i.name]) throw new Error("missing import " + i.name);
+  }
+  wasm = (await WebAssembly.instantiate(module, imports)).exports;
+  memory = wasm.memory;
+  $("bar").hidden = true;
+  $("status").hidden = true;
+  $("play").hidden = false;
+  $("play").focus();
+  $("play").addEventListener("click", begin, { once: true });
+  window.ready = true;
+})().catch(fail);
+</script>
+</body>
+</html>
